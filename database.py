@@ -1,10 +1,20 @@
 import os
+import sys
 from dotenv import load_dotenv
 from neo4j import GraphDatabase
 
-load_dotenv()
+if getattr(sys, 'frozen', False):
+    base_path = sys._MEIPASS
+else:
+    base_path = os.path.dirname(os.path.abspath(__file__))
+
+env_path = os.path.join(base_path, '.env')
+load_dotenv(env_path)
 
 URI = os.getenv("NEO4J_URI")
+USERNAME = os.getenv("NEO4J_USERNAME")
+PASSWORD = os.getenv("NEO4J_PASSWORD")
+DATABASE = os.getenv("NEO4J_DATABASE")
 USERNAME = os.getenv("NEO4J_USERNAME")
 PASSWORD = os.getenv("NEO4J_PASSWORD")
 DATABASE = os.getenv("NEO4J_DATABASE")
@@ -90,8 +100,21 @@ class Database:
                 names.append(name)
         return names
 
+    @staticmethod
+    def extract_image_urls(anime):
+        images = anime.get("images") or {}
+        jpg = images.get("jpg") or {}
+        webp = images.get("webp") or {}
+
+        return {
+            "image_url": jpg.get("image_url") or webp.get("image_url"),
+            "image_small_url": jpg.get("small_image_url") or webp.get("small_image_url"),
+            "image_large_url": jpg.get("large_image_url") or webp.get("large_image_url")
+        }
+
     @classmethod
     def prepare_anime(cls, anime):
+        image_urls = cls.extract_image_urls(anime)
         return {
             "mal_id": anime.get("mal_id"),
 
@@ -103,6 +126,8 @@ class Database:
 
             "type": anime.get("type"),
             "url": anime.get("url"),
+
+            **image_urls,
 
             "genres": cls.extract_names(
                 anime.get("genres", [])
@@ -146,7 +171,10 @@ class Database:
             a.score = item.score,
             a.episodes = item.episodes,
             a.type = item.type,
-            a.url = item.url
+            a.url = item.url,
+            a.image_url = coalesce(item.image_url, a.image_url),
+            a.image_small_url = coalesce(item.image_small_url, a.image_small_url),
+            a.image_large_url = coalesce(item.image_large_url, a.image_large_url)
         FOREACH (name IN item.genres |
             MERGE (g:Genre {name: name})
             MERGE (a)-[:HAS_GENRE]->(g)
@@ -182,3 +210,18 @@ class Database:
                         batch=lote
                     ).consume()
                 )
+
+        return total
+    def get_image_statistics(self):
+        query = """
+        MATCH (a:Anime)
+        RETURN
+            count(a) AS total,
+            count(a.image_url) AS with_image
+        """
+        with self.driver.session(database=DATABASE) as session:
+            record = session.run(query).single()
+            return {
+                "total": record["total"],
+                "with_image": record["with_image"]
+            }
